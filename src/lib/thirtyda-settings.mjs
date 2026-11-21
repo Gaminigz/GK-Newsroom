@@ -43,6 +43,7 @@ export const FIELD_SETTINGS = {
   telegram_bot: { token: { secret: true }, hookSecret: { secret: true, hidden: true }, username: {}, botId: {}, hookUrl: {} },
   google: { clientId: {}, clientSecret: { secret: true } },
   facebook: { appId: {}, appSecret: { secret: true } },
+  newsfeed_meta: { appId: {}, version: {}, accessToken: { secret: true }, appSecret: { secret: true, optional: true } },
   tiktok: { clientKey: {}, clientSecret: { secret: true } },
   // Sign in with Apple (src/lib/thirtyda-apple.mjs): the .p8 key that signs the client secret for token revoke on delete.
   // The private key is kept as its base64 body (no armour), so its last 4 characters mean something.
@@ -318,7 +319,7 @@ export async function saveFields(d, name, values, { by = "superadmin", rawKey } 
   const key = settingsKey(rawKey);
   const all = pickFields(name, values);
   for (const [f, v] of Object.entries(all)) {
-    if (!v) throw Object.assign(new SettingsError("empty", `Fill in ${f} first.`), { field: f });
+    if (!v && !FIELD_SETTINGS[name][f].optional) throw Object.assign(new SettingsError("empty", `Fill in ${f} first.`), { field: f });
   }
   const masks = Object.fromEntries(secretFields(name).map((f) => [f, lastFour(all[f])]));
   const doc = {

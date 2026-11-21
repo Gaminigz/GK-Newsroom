@@ -22,6 +22,7 @@
 // client key) come back as saved.
 import { serviceGuide } from './service-guide.js';
 
+import { newsFeedCard, newsFeedPill } from './news-feed.js';
 const API = '/30da/admin/api/connections';
 const $ = (id) => document.getElementById(id);
 
@@ -2568,6 +2569,11 @@ const TOWERS = [
   {
     key: 'ai', name: 'Local AI', kind: 'AI gateway', has: (byId, data) => Boolean(data?.ai),
     status: (byId, data) => aiPill(data.ai), draw: (byId, data) => aiCard(data.ai),
+  },
+  {
+    key: 'news-feed', name: 'News Feed', kind: 'Shared feeds', has: (byId, data) => Boolean(data?.newsFeed),
+    status: (byId, data) => newsFeedPill(data.newsFeed),
+    draw: (byId, data) => newsFeedCard(data.newsFeed, h, (newsFeed) => render({ ...state.data, newsFeed })),
   },
 ];
 const towerNumber = (t) => TOWERS.indexOf(t) + 1;

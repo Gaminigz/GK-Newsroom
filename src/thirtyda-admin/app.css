@@ -909,6 +909,14 @@ a.btn.cx-try-btn { display: inline-flex; align-items: center; height: 40px; colo
 .cx-tower[data-tower="desk"] { --bar: linear-gradient(90deg, #4285f4, #34a853, #fbbc05); }
 .cx-logo.desk { background: #eef2fd; color: #3367d6; }
 .cx-tower[data-tower="ai"] { --bar: linear-gradient(90deg, #0f766e, #6366f1); }
+.cx-tower[data-tower="news-feed"] { --bar: linear-gradient(90deg, #166534, #0891b2); }
+.cx-news-feed details { border-top: 1px solid var(--line, #dfe4ec); padding: 16px 0; margin-top: 14px; }
+.cx-news-feed summary { cursor: pointer; font-weight: 700; }
+.cx-news-feed .cx-field { display: grid; gap: 6px; margin: 12px 0; }
+.cx-news-feed input:not([type="checkbox"]), .cx-news-feed select, .cx-news-feed textarea { display: block; width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid #c6cfde; border-radius: 7px; padding: 10px; background: #f8fafc; color: var(--navy); font: inherit; }
+.cx-news-feed textarea { min-height: 90px; overflow-wrap: anywhere; }
+.cx-news-feed button { margin: 6px 6px 6px 0; }
+.cx-news-feed p { overflow-wrap: anywhere; }
 .cx-logo.ai { background: #e6f4f1; color: #0f766e; }
 /* Tower 15 · Local AI: an app's services, as checkboxes in two columns. */
 .cx-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px 12px; margin: 8px 0; }

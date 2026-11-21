@@ -843,6 +843,9 @@ const ROUTES = [
  */
 export async function handleThirtyDaHub(req, res, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (path === '/30da/hub/news-feed' || path.startsWith('/30da/hub/news-feed/') || path === '/30da/hub/facebook-pages' || path.startsWith('/30da/hub/facebook-pages/')) {
+    return (await import('./hub-news-feed.mjs')).handleNewsFeed(req, res, url);
+  }
   if (path === "/30da/hub/verify/telegram" || path.startsWith("/30da/hub/verify/telegram/")) {
     return (await import("./thirtyda-hub-verify.mjs")).handleVerification(req, res, path);
   }

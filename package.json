@@ -8,6 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "news-feed:collect": "tsx src/scripts/run-news-feed.mjs",
     "daily": "node src/scripts/run-daily.mjs",
     "govcast": "tsx src/scripts/run-gov-podcast.mjs",
     "fetch": "tsx src/scripts/run-fetch.mjs",

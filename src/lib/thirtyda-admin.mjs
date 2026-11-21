@@ -160,6 +160,7 @@ import { outboundFetch } from "./thirtyda-test-fetch.mjs";
 import { APPLE, checkAppleFields, appleKeys, tryAppleKey } from "./thirtyda-apple.mjs";
 import { botView, saveBot, tryBot, removeBot, windowLimiter } from "./thirtyda-telegram-bot.mjs";
 import { verificationAdminView, verificationAdminAction } from './thirtyda-hub-verify.mjs';
+import { newsAdminView, newsAdminAction, listNewsItems } from './hub-news-feed.mjs';
 import {
   listSupportChats, supportThread, sendSupportReply, supportUnread, describeBot, SUPPORT_TEXT_MAX,
 } from "./thirtyda-support.mjs";
@@ -558,6 +559,7 @@ async function connectionsView(d, req) {
     // On Railway (the live server) test mode must be off: the page shows a red warning while it is on.
     onRailway: Boolean(process.env.RAILWAY_ENVIRONMENT),
     verification: await verificationAdminView(d),
+    newsFeed: await newsAdminView(d).catch(() => null),
     connections: [
       {
         id: "telegram",
@@ -1296,7 +1298,7 @@ export async function handleThirtyDaAdmin(req, res, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const sub = path.slice(BASE.length) || "/";
 
-  const asset = sub.match(/^\/(app\.css|signin\.js|modules\.js|shops\.js|shops\.css|monitor\.js|questions\.js|connections\.js|service-guide\.js|support\.js|support\.css|support-badge\.js|photos\.js|photos\.css|review\.js|review\.css|delete-profile\.js|gk-smart-logo\.png|gk-smart-favicon\.png)$/);
+  const asset = sub.match(/^\/(app\.css|signin\.js|modules\.js|shops\.js|shops\.css|monitor\.js|questions\.js|connections\.js|news-feed\.js|service-guide\.js|support\.js|support\.css|support-badge\.js|photos\.js|photos\.css|review\.js|review\.css|delete-profile\.js|gk-smart-logo\.png|gk-smart-favicon\.png)$/);
   if (req.method === "GET" && asset) return serveFile(res, asset[1]);
 
   if (req.method !== "GET" && req.method !== "HEAD" && sub.startsWith("/api/")) {
@@ -1485,6 +1487,23 @@ export async function handleThirtyDaAdmin(req, res, url) {
   }
 
   if (req.method === "GET" && sub === "/api/connections") return json(res, 200, await connectionsView(await db(), req));
+
+  if (sub === '/api/connections/news-feed' || sub.startsWith('/api/connections/news-feed/')) {
+    const d = await db(), action = sub.slice('/api/connections/news-feed'.length) || '/';
+    try {
+      if (req.method === 'GET' && action === '/') return json(res, 200, await newsAdminView(d));
+      if (req.method === 'GET' && action === '/items') return json(res, 200, await listNewsItems(d, url.searchParams));
+      if (writeLimited(req)) { req.resume(); return json(res, 429, { error: 'Too many changes. Try again later.' }); }
+      const body = await readJsonBody(req, 16384);
+      if (body.bad || body.tooLarge) return json(res, 400, { error: 'Send a small JSON object.' });
+      const result = await newsAdminAction(d, req.method, action, body.value);
+      await audit(req, 'news_feed_change', { method: req.method, action });
+      return json(res, 200, { ...result, view: await newsAdminView(d) });
+    } catch (e) {
+      if (!e.status) throw e;
+      return json(res, e.status, { error: e.message, reason: e.code });
+    }
+  }
 
   if (sub === '/api/connections/telegram-bot/clients/iews' && ['PUT', 'POST', 'DELETE'].includes(req.method)) {
     if (writeLimited(req)) { req.resume(); return json(res, 429, { error: 'Too many changes. Try again later.' }); }

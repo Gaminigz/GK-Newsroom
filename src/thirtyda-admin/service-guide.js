@@ -1,5 +1,11 @@
 // Provider capabilities describe possible extensions. Current status and usage come only from the Hub response.
 export const SERVICE_GUIDES = Object.freeze({
+  'news-feed': {
+    purpose: 'Collect news and opportunities once and supply calendar, event posting and other applications.',
+    maker: 'GK News Feed / Meta Pages API',
+    more: 'Official Page feed collection with source attribution, topic filters and independent application keys. Public content from other organisations requires the access Meta grants to the collecting app.',
+    docs: [['Meta Page Public Content Access', 'https://developers.facebook.com/documentation/development/features-reference/page-public-content-access']],
+  },
   tiktok: {
     purpose: 'Let people sign in to 30+DA with their TikTok account.',
     maker: 'TikTok',
@@ -120,6 +126,11 @@ export function serviceGuide(key, byId = {}, data = {}) {
     more: 'Provider capabilities have not been documented yet.', docs: [],
   };
   const result = { ...info, evidence: 'Current status is shown in the badge above.', usage: 'No usage evidence is available.', services: [] };
+  if (key === 'news-feed') {
+    const n = data.newsFeed;
+    result.evidence = `${n?.count || 0} posts collected. Each source records its last collection result; token setup alone does not prove Page access.`;
+    result.usage = (n?.clients || []).filter(c => c.enabled).map(c => `${c.name}: ${c.calls || 0} calls`).join('; ') || 'No consuming application keys configured yet.';
+  }
   if (['tiktok', 'facebook', 'google'].includes(key)) {
     const c = byId[key];
     result.evidence = !c?.set ? 'No credentials saved.' : !c.readable ? 'Saved credentials cannot be read; save them again.'
