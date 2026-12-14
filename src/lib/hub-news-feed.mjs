@@ -16,6 +16,42 @@ const slug = (s) => typeof s === 'string' && /^[a-z0-9][a-z0-9_-]{1,63}$/.test(s
 const clean = (s, max) => typeof s === 'string' ? s.trim().slice(0, max) : '';
 const iso = (s) => s && Number.isFinite(new Date(s).getTime()) ? new Date(s).toISOString() : null;
 const ready = new WeakMap();
+// Railway's bundled Mongo service may run as a standalone server, while Atlas
+// supports replica-set transactions. Keep the transactional path for Atlas,
+// but remember when the server cannot start a transaction and serialize the
+// small fallback write path for a single worker process.
+let transactionsSupported = true;
+let standaloneWriteTail = Promise.resolve();
+
+const transactionUnsupported = (error) => {
+  const message = String(error?.message || '');
+  return error?.code === 20 || error?.code === 303 ||
+    /transaction numbers are only allowed|transaction(?:s)? (?:are )?not supported|replica set member|mongos|snapshot.*not supported/i.test(message);
+};
+
+async function storeNewsPostStandalone(d, item, now) {
+  const old = await col(d, 'items').findOne({ _id: item.id });
+  if (old?.fingerprint === hash(JSON.stringify(item))) return false;
+  if (!old && await col(d, 'items').countDocuments({}) >= NEWS_ITEM_CAP) {
+    throw bad(507, 'storage_limit', 'News Feed storage limit reached. Archive or reduce the source history before collecting more.');
+  }
+  const counter = await col(d, 'state').findOneAndUpdate(
+    { _id: 'sequence' }, { $inc: { value: 1 } },
+    { upsert: true, returnDocument: 'after' },
+  );
+  await col(d, 'items').updateOne(
+    { _id: item.id },
+    { $set: { ...item, fingerprint: hash(JSON.stringify(item)), change: counter.value, collected_at: now }, $setOnInsert: { first_seen_at: now } },
+    { upsert: true },
+  );
+  return true;
+}
+
+function serializedStandaloneWrite(d, item, now) {
+  const run = standaloneWriteTail.then(() => storeNewsPostStandalone(d, item, now));
+  standaloneWriteTail = run.catch(() => {});
+  return run;
+}
 export async function initNewsFeed(d) {
   if (!ready.has(d)) ready.set(d, Promise.all([
     col(d, 'items').createIndex({ change: 1 }, { unique: true }),
@@ -159,16 +195,23 @@ export async function facebookBatch(config, source, after = '', fetchImpl = fetc
 
 export async function storeNewsPost(d, item, now = new Date()) {
   const fingerprint = hash(JSON.stringify(item));
+  if (!transactionsSupported) return serializedStandaloneWrite(d, item, now);
   // Increment + publish commit together. Concurrent collectors serialize on this counter:
   // a consumer can never advance past a smaller change that has not been committed yet.
-  return d.client.withSession(session => session.withTransaction(async () => {
-    const old = await col(d, 'items').findOne({ _id: item.id }, { session });
-    if (old?.fingerprint === fingerprint) return false;
-    if (!old && await col(d, 'items').countDocuments({}, { session }) >= NEWS_ITEM_CAP) throw bad(507, 'storage_limit', 'News Feed storage limit reached. Archive or reduce the source history before collecting more.');
-    const counter = await col(d, 'state').findOneAndUpdate({ _id: 'sequence' }, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session });
-    await col(d, 'items').updateOne({ _id: item.id }, { $set: { ...item, fingerprint, change: counter.value, collected_at: now }, $setOnInsert: { first_seen_at: now } }, { upsert: true, session });
-    return true;
-  }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }));
+  try {
+    return await d.client.withSession(session => session.withTransaction(async () => {
+      const old = await col(d, 'items').findOne({ _id: item.id }, { session });
+      if (old?.fingerprint === fingerprint) return false;
+      if (!old && await col(d, 'items').countDocuments({}, { session }) >= NEWS_ITEM_CAP) throw bad(507, 'storage_limit', 'News Feed storage limit reached. Archive or reduce the source history before collecting more.');
+      const counter = await col(d, 'state').findOneAndUpdate({ _id: 'sequence' }, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session });
+      await col(d, 'items').updateOne({ _id: item.id }, { $set: { ...item, fingerprint, change: counter.value, collected_at: now }, $setOnInsert: { first_seen_at: now } }, { upsert: true, session });
+      return true;
+    }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } }));
+  } catch (error) {
+    if (!transactionUnsupported(error)) throw error;
+    transactionsSupported = false;
+    return serializedStandaloneWrite(d, item, now);
+  }
 }
 
 export async function syncNewsSource(d, id, { fetchImpl = fetch, now = new Date() } = {}) {
