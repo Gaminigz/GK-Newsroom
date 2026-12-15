@@ -11,6 +11,8 @@
  *                              + Winamp-style podcast player), server-rendered
  *   GET /food                  3una5aha — Sri Lankan food (coming soon)
  *   GET /accounting            GK SMART Accounting (coming soon)
+ *   GET /opportunities         posts of official Facebook Pages from the GK
+ *                              News Feed (?topic=<NEWS_TOPICS key> filters)
  *   GET /podcast/latest.wav    latest ready episode audio
  *   GET /podcast/<date>.wav    a specific episode ("YYYY-MM-DD")
  *   GET /healthz               JSON liveness probe for Railway
@@ -40,6 +42,7 @@ import { handleApp } from "../lib/app.mjs";
 import { handleThirtyDaAdmin } from "../lib/thirtyda-admin.mjs";
 import { handleThirtyDaApp } from "../lib/thirtyda-app.mjs";
 import { handleThirtyDaHub } from "../lib/thirtyda-hub-wan.mjs";
+import { handleOpportunities } from "../lib/newsroom-opportunities.mjs";
 import { getSpiceAudio, listSpiceEpisodes } from "../lib/spice-podcast.ts";
 import { getGovAudio, listGovEpisodes } from "../lib/gov-podcast.ts";
 import { SPICES } from "../data/spices.ts";
@@ -414,6 +417,7 @@ function shell({ title, desc, body, image, url, keywords, jsonLd }) {
   .t-ai   { background:linear-gradient(135deg,#0a1f47,#173a7a 60%,#2a5cb8); }
   .t-acct { background:linear-gradient(135deg,#0b3d2e,#14654a 60%,#1e8f66); }
   .t-shop { background:linear-gradient(135deg,#7a2e12,#c2410c 55%,#ff9d6c); }
+  .t-opp  { background:linear-gradient(135deg,#3b1d5e,#5b2a8c 60%,#7c4dbd); }
   .tile .lock { font-size:13px; opacity:.75; margin-left:6px; }
   .soon { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:10px; }
   .soon .emoji { font-size:64px; }
@@ -511,6 +515,12 @@ function landingPage() {
       <span class="icon"><img src="/assets/tile-acct.png" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display=''"><span style="display:none">${ICONS.acct}</span></span>
       <h2>GK SMART Business News Feed</h2>
       <p>Cambodia's tax, customs & business announcements — translated from Khmer, daily.</p>
+      <span class="go">Open →</span>
+    </a>
+    <a class="tile t-opp" href="/opportunities">
+      <span class="emoji" aria-hidden="true">\u{1F4E3}</span>
+      <h2>Opportunities</h2>
+      <p>Funding calls, grants, hackathons, expos and events from official Cambodian Pages.</p>
       <span class="go">Open →</span>
     </a>
     <a class="tile t-food" href="/food">
@@ -1266,7 +1276,7 @@ function sendAudio(req, res, buf) {
 // href/src/fetch()/CSS url() are all covered by one pattern, and links to
 // other sites or bare text are never touched. Direct visits (no header) are
 // completely unaffected.
-const PREFIX_ROUTES = "assets|ai|ainews|app|food|accounting|biznews|admin|leads|garments|podcast|healthz|3una5aha";
+const PREFIX_ROUTES = "assets|ai|ainews|app|food|accounting|biznews|opportunities|admin|leads|garments|podcast|healthz|3una5aha";
 function applyPrefixShim(req, res) {
   const prefix = String(req.headers["x-forwarded-prefix"] || "").replace(/\/+$/, "");
   if (!prefix || !/^\/[a-z0-9_-]+$/i.test(prefix)) return;
@@ -1426,6 +1436,12 @@ const server = http.createServer(async (req, res) => {
         "Cache-Control": "public, max-age=600",
       });
       res.end(una5ahaInfoPage());
+      return;
+    }
+
+    // GK News Feed reader: public posts of official Facebook Pages (news, funding, hackathons, expos, events).
+    if (path === "/opportunities" || path === "/opportunities/") {
+      await handleOpportunities(req, res, url, { getDb });
       return;
     }
 

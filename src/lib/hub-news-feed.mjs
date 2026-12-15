@@ -425,6 +425,19 @@ export async function listNewsItems(d, params) {
   return { data, next_after: String((newest ? data[0] : data.at(-1))?.change ?? raw), has_more: rows.length > Number(limitRaw) };
 }
 
+/** The fields reader pages may show. Never the fingerprint, change counter, collection times or any source lease. */
+export const NEWS_PUBLIC_FIELDS = Object.freeze(['id', 'source_id', 'source_name', 'source_url', 'original_url', 'text', 'text_truncated',
+  'topics', 'published_at', 'provider_updated_at', 'image_url']);
+/** The newest stored posts by publication time (optionally one NEWS_TOPICS topic), public fields only. Reads; writes nothing but initNewsFeed's indexes. */
+export async function readNewsFeedItems(d, { topic = null, limit = 60 } = {}) {
+  if (topic !== null && !Object.hasOwn(NEWS_TOPICS, topic)) throw bad(422, 'invalid', 'Unknown topic.');
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw bad(422, 'invalid', 'Use a limit from 1 to 100.');
+  await initNewsFeed(d);
+  const projection = { _id: 0, ...Object.fromEntries(NEWS_PUBLIC_FIELDS.map(k => [k, 1])) };
+  const rows = await col(d, 'items').find(topic ? { topics: topic } : {}, { projection }).sort({ published_at: -1, _id: -1 }).limit(limit).toArray();
+  return rows.map(row => Object.fromEntries(NEWS_PUBLIC_FIELDS.filter(k => Object.hasOwn(row, k)).map(k => [k, row[k]])));
+}
+
 const sourceView = ({ _id, lease, lease_until, backfill_cursor, ...s }) => ({ id: _id, ...s });
 export async function newsAdminView(d) {
   await initNewsFeed(d);
