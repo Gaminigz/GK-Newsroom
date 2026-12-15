@@ -204,7 +204,10 @@ const BAD_WORD_REASON_SET = new Set(Object.values(BAD_WORD_REASONS));
 const FIELD_LABELS = { name: "App name", realName: "Real name" };
 const SESSION_HOURS = 8;
 const MAX_ATTEMPTS = 5; // wrong codes per IP per window
-const MAX_FAILURES = 20; // wrong codes from everyone together per window: caps guessing from rotating IPs
+// Wrong codes from everyone together per window: past it an IP that already got one wrong is stopped, so rotating IPs
+// get one guess each. A clean IP still gets its try: a flood can't lock the real admin out.
+const MAX_FAILURES = 20;
+const MAX_SIGNIN_IPS = 10_000; // IPs the sign-in limit remembers at once (the least recently seen go first)
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_WRITES = 30; // question saves/resets per admin session per window
 const QUESTIONS_BODY_MAX = 200_000; // 20 choices × 5 languages × 100 characters, with room to spare
@@ -365,15 +368,47 @@ function checkCode(code) {
   return crypto.timingSafeEqual(a, b);
 }
 
-const attempts = new Map(); // ip -> [timestamps of wrong codes]
-let failures = []; // every wrong code, any IP
-function rateLimited(ip) {
-  const now = Date.now();
-  const list = (attempts.get(ip) || []).filter((t) => now - t < WINDOW_MS);
-  attempts.set(ip, list);
-  failures = failures.filter((t) => now - t < WINDOW_MS);
-  return list.length >= MAX_ATTEMPTS || failures.length >= MAX_FAILURES;
+if (CODE && CODE.length < 16) console.warn("[30da admin] THIRTYDA_ADMIN_CODE is short: use 16 or more random characters.");
+
+/**
+ * The sign-in limit. reserve(ip) counts the try as a wrong code at once, before its body is read (parallel requests
+ * with held bodies can't all get past) → a mark, or null: refused (429). clear(ip, mark): the code was right, the IP
+ * starts clean and its try no longer counts. Exported for its tests only.
+ */
+export function signinLimiter({
+  maxAttempts = MAX_ATTEMPTS, maxFailures = MAX_FAILURES, windowMs = WINDOW_MS, maxIps = MAX_SIGNIN_IPS,
+} = {}) {
+  const attempts = new Map(); // ip -> [times of wrong codes and of codes still being read], least recently seen first
+  let failures = []; // the last maxFailures of those, any IP: enough to tell whether the window holds maxFailures
+  let swept = 0;
+  return {
+    reserve(ip, now = Date.now()) {
+      if (now - swept >= windowMs) {
+        swept = now;
+        for (const [k, l] of attempts) if (!l.some((t) => now - t < windowMs)) attempts.delete(k);
+      }
+      const list = (attempts.get(ip) || []).filter((t) => now - t < windowMs);
+      failures = failures.filter((t) => now - t < windowMs);
+      attempts.delete(ip);
+      if (list.length >= maxAttempts || (list.length && failures.length >= maxFailures)) {
+        attempts.set(ip, list);
+        return null;
+      }
+      attempts.set(ip, [...list, now]);
+      if (attempts.size > maxIps) attempts.delete(attempts.keys().next().value);
+      failures.push(now);
+      if (failures.length > maxFailures) failures.shift();
+      return now;
+    },
+    clear(ip, mark) {
+      attempts.delete(ip);
+      const i = failures.indexOf(mark);
+      if (i >= 0) failures.splice(i, 1);
+    },
+    size: () => attempts.size,
+  };
 }
+const signins = signinLimiter();
 
 function tokenOf(req) {
   return (req.headers.cookie || "").match(new RegExp(`(?:^|;\\s*)${COOKIE}=([a-f0-9]{64})`))?.[1] ?? null;
@@ -1316,18 +1351,15 @@ export async function handleThirtyDaAdmin(req, res, url) {
 
   if (req.method === "POST" && sub === "/api/signin") {
     const ip = clientIp(req);
-    if (rateLimited(ip)) {
-      await audit(req, "signin_blocked", { reason: "rate_limit" });
-      return json(res, 429, { error: "Too many attempts. Try again in 15 minutes." });
-    }
+    // Counted before anything is awaited. A refused try writes no audit row: a loop can't fill the database.
+    const mark = signins.reserve(ip);
+    if (mark == null) return json(res, 429, { error: "Too many attempts. Try again in 15 minutes." });
     const { code = "" } = await readJson(req);
     if (!checkCode(code)) {
-      attempts.get(ip).push(Date.now());
-      failures.push(Date.now());
       await audit(req, "signin_failed");
       return json(res, 401, { error: "That code is not right." });
     }
-    attempts.delete(ip);
+    signins.clear(ip, mark);
     const token = crypto.randomBytes(32).toString("hex");
     const d = await db();
     await d.collection("thirtyda_admin_sessions").insertOne({
