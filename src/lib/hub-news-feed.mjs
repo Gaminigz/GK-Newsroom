@@ -2,7 +2,7 @@
  * Collection runs in src/scripts/run-news-feed.mjs (a separate scheduled worker).
  */
 import crypto from 'node:crypto';
-import { fieldsStatus, readFields, saveFields, secretSaved } from './thirtyda-settings.mjs';
+import { fieldsStatus, readFields, saveFields, secretSaved, SETTINGS_COLLECTION } from './thirtyda-settings.mjs';
 import { newsFeedPublicPage } from './hub-news-feed-public.mjs';
 
 export const NEWS_BASE = '/30da/hub/news-feed';
@@ -258,7 +258,11 @@ export async function newsPageConfig(config, pageId, fetchImpl = fetch) {
   try {
     const data = await facebookRead(config, pageId, { fields: 'access_token' }, fetchImpl);
     if (typeof data.access_token === 'string' && /^\S{20,4096}$/.test(data.access_token)) token = data.access_token;
-  } catch (e) { if (!e.detail) return config; } // Meta not reached: try again next time. A Meta answer (not a managed Page) is remembered.
+  } catch (e) {
+    // A rejected token, Meta busy or not reached: fail this run (the source backs off or is parked), never read with a fallback.
+    if (e.code === 'token_expired' || e.code === 'rate_limited' || !e.detail || [1, 2].includes(e.detail.code)) throw e;
+    // Any other Meta answer (no role on this Page, field not available): remember it and read with the saved token.
+  }
   if (pageTokens.size >= 1000) pageTokens.clear();
   pageTokens.set(key, { token, at: Date.now() });
   return token ? { ...config, accessToken: token } : config;
@@ -311,20 +315,21 @@ export async function newsMetaConfig(d) {
   if (await secretSaved(d, 'newsfeed_meta')) throw bad(503, 'meta_unreadable', 'The saved Meta settings cannot be opened with this server’s key. Use the same THIRTYDA_SECRET_KEY on the web service and the collector, or save the Meta connection again.');
   throw bad(503, 'setup_required', 'Save the News Feed Meta access token first.');
 }
-// Errors an operator must fix: the source is parked as needs_reauth (one alert) instead of being retried.
-const REAUTH = ['token_expired', 'permission_required'];
+// When the Meta settings were last saved, read straight from the database (not the settings cache).
+const metaStamp = async (d) => (await d.collection(SETTINGS_COLLECTION).findOne({ _id: 'newsfeed_meta' }, { projection: { updatedAt: 1 } }))?.updatedAt?.valueOf?.() ?? null;
 const SETUP = ['setup_required', 'meta_unreadable'];
 
-export async function syncNewsSource(d, id, { fetchImpl = fetch, now = new Date(), config = null } = {}) {
+export async function syncNewsSource(d, id, { fetchImpl = fetch, now = new Date(), config = null, stamp } = {}) {
   config ||= await newsMetaConfig(d);
+  if (stamp === undefined) stamp = await metaStamp(d);
   const lease = crypto.randomUUID();
   const source = await col(d, 'sources').findOneAndUpdate({ _id: id, enabled: true, page_id: { $type: 'string' },
     $or: [{ lease_until: { $exists: false } }, { lease_until: { $lte: now } }] },
   { $set: { lease, lease_until: new Date(now.getTime() + 600000), last_attempt_at: now } }, { returnDocument: 'after' });
   if (!source) throw bad(409, 'source_busy_or_off', 'This source is disabled, unconfigured or already being collected.');
-  let changed = 0, read = 0, after = source.backfill_cursor || '';
+  let changed = 0, read = 0, after = source.backfill_cursor || '', page = null;
   try {
-    const page = await newsPageConfig(config, source.page_id, fetchImpl);
+    page = await newsPageConfig(config, source.page_id, fetchImpl);
     // Always refresh the newest batch to detect recent edits. Continue initial backfill separately, up to 500 posts per run.
     let batch = await facebookBatch(page, source, '', fetchImpl);
     const process = async (posts) => { for (const post of posts) { const item = normalizeFacebookPost(post, source); if (item) { read++; if (await storeNewsPost(d, item, now)) changed++; } } };
@@ -339,19 +344,24 @@ export async function syncNewsSource(d, id, { fetchImpl = fetch, now = new Date(
     return { source_id: id, read, changed };
   } catch (err) {
     const code = err.code && typeof err.code === 'string' && /^[a-z_]+$/.test(err.code) ? err.code : 'collection_failed';
-    const detail = err.detail || null, reauth = REAUTH.includes(code), failures = (source.failures || 0) + 1;
+    const detail = err.detail || null, failures = (source.failures || 0) + 1;
     if (code === 'token_expired') pageTokens.delete(pageTokenKey(config, source.page_id));
+    // The saved token is only blamed when it was used directly: a rejected derived Page token is dropped and tried again later.
+    // A save during this run (new token) also cancels the blame: the source is simply tried again with the new settings.
+    const resaved = code === 'token_expired' && await metaStamp(d) !== stamp;
+    const status = resaved ? 'untested' : code === 'token_expired' && !(page && page !== config) ? 'needs_reauth' : code === 'permission_required' ? 'needs_access' : 'error';
+    const reauth = status === 'needs_reauth' || status === 'needs_access';
     // Other failures wait 15 minutes (or the interval), doubling per failure up to a day.
     const wait = Math.min(Math.max(source.interval_minutes, 15) * 2 ** Math.min(failures - 1, 10), 1440) * 60000;
     // Filtered on the lease: when a save reset the source meanwhile, this run's failure is dropped.
-    const written = await col(d, 'sources').findOneAndUpdate({ _id: id, lease }, { $set: { status: reauth ? 'needs_reauth' : 'error', last_error: code, last_error_detail: detail, failures,
-      next_poll_at: reauth ? parked() : new Date(now.getTime() + wait) }, $unset: { lease: '', lease_until: '' } }, { returnDocument: 'after' });
+    const written = await col(d, 'sources').findOneAndUpdate({ _id: id, lease }, { $set: { status, last_error: code, last_error_detail: detail, failures: resaved ? 0 : failures,
+      next_poll_at: resaved ? new Date(0) : reauth ? parked() : new Date(now.getTime() + wait) }, $unset: { lease: '', lease_until: '' } }, { returnDocument: 'after' });
     // One token serves every Page: once Meta rejects it, park them all until a new token is saved.
-    if (written && code === 'token_expired') await col(d, 'sources').updateMany({ _id: { $ne: id }, enabled: true, page_id: { $type: 'string' } },
+    if (written && status === 'needs_reauth') await col(d, 'sources').updateMany({ _id: { $ne: id }, enabled: true, page_id: { $type: 'string' } },
       { $set: { status: 'needs_reauth', last_error: code, last_error_detail: detail, next_poll_at: parked() } });
     await col(d, 'logs').insertOne({ at: now, source_id: id, ok: false, error: code, ...(detail ? { detail } : {}) });
-    const alert = Boolean(written) && reauth && source.status !== 'needs_reauth';
-    if (err.status) throw Object.assign(err, { alert });
+    const alert = Boolean(written) && reauth && source.status !== status;
+    if (err.status) throw Object.assign(err, { alert, stop: Boolean(written) && status === 'needs_reauth' });
     throw bad(502, 'collection_failed', 'Collection failed; see the source status.');
   }
 }
@@ -359,7 +369,8 @@ export async function syncNewsDue(d, options = {}) {
   const now = options.now || new Date();
   const due = { enabled: true, page_id: { $type: 'string' }, next_poll_at: { $lte: now } };
   let config;
-  try { config = await newsMetaConfig(d); } catch (e) {
+  let stamp = null;
+  try { config = await newsMetaConfig(d); stamp = await metaStamp(d); } catch (e) {
     if (!SETUP.includes(e.code)) throw e;
     // Nothing can be read without the token: say why on each due source, park it and log it (no Graph call is made).
     const sources = await col(d, 'sources').find(due).sort({ next_poll_at: 1, _id: 1 }).limit(500).toArray();
@@ -374,10 +385,10 @@ export async function syncNewsDue(d, options = {}) {
   const sources = await col(d, 'sources').find(due).sort({ next_poll_at: 1, _id: 1 }).limit(10).toArray();
   const results = [];
   for (const source of sources) {
-    try { results.push({ ok: true, ...await syncNewsSource(d, source._id, { ...options, now, config }) }); }
+    try { results.push({ ok: true, ...await syncNewsSource(d, source._id, { ...options, now, config, stamp }) }); }
     catch (e) {
       results.push({ source_id: source._id, ok: false, error: e.code || 'collection_failed', ...(e.detail?.subcode != null ? { subcode: e.detail.subcode } : {}), ...(e.alert ? { alert: true } : {}) });
-      if (e.code === 'token_expired') break; // the other sources share the rejected token and are parked
+      if (e.stop) break; // the other sources share the rejected token and are parked
     }
   }
   return { results };
@@ -385,7 +396,7 @@ export async function syncNewsDue(d, options = {}) {
 
 /**
  * The scheduled collector's exit code and its log lines. Railway emails on every failed run, so only a crash, or a
- * source's FIRST move into needs_reauth / setup_required / meta_unreadable (alert), exits 1; retried errors exit 0.
+ * source's FIRST move into needs_reauth / needs_access / setup_required / meta_unreadable (alert), exits 1; retried errors exit 0.
  * Lines carry ids and codes only: never an error message, which can hold a URL or a database host.
  */
 export function decideNewsRun({ result = null, error = null } = {}) {
@@ -424,7 +435,7 @@ export async function newsAdminView(d) {
   ]);
   return { base: NEWS_BASE, pages_base: FACEBOOK_PAGES_BASE, meta, sources: sources.map(sourceView), clients: clients.map(({ _id, ...c }) => ({ id: _id, ...c })), logs,
     count, item_cap: NEWS_ITEM_CAP, retention_days: 90, topics: Object.keys(NEWS_TOPICS), status: !meta.set ? 'needs_setup' : !meta.readable ? 'meta_unreadable'
-      : sources.some(s => s.enabled && s.status === 'needs_reauth') ? 'needs_reauth' : sources.some(s => s.enabled && s.status === 'working' && Date.now() - new Date(s.last_success_at).getTime() < Math.max(s.interval_minutes * 3, 30) * 60000) ? 'collecting' : 'unverified' };
+      : sources.some(s => s.enabled && s.status === 'needs_reauth') ? 'needs_reauth' : sources.some(s => s.enabled && s.status === 'needs_access') ? 'needs_access' : sources.some(s => s.enabled && s.status === 'working' && Date.now() - new Date(s.last_success_at).getTime() < Math.max(s.interval_minutes * 3, 30) * 60000) ? 'collecting' : 'unverified' };
 }
 export async function newsAdminAction(d, method, path, input) {
   await initNewsFeed(d);

@@ -23,7 +23,7 @@ export function newsTokenLine(meta, now = Date.now()) {
 export function newsErrorText(s) {
   const detail = s.last_error_detail;
   if (s.last_error === 'token_expired') return detail?.code === 190 && REJECTED[detail.subcode] ? REJECTED[detail.subcode] : 'Meta rejected the token.';
-  return ({ permission_required: 'Meta refused access to this Page.', rate_limited: 'Meta asked us to slow down; retrying later.',
+  return ({ permission_required: 'Meta refused access to this Page: it needs Page Public Content Access approval, or the Page must give this business access.', rate_limited: 'Meta asked us to slow down; retrying later.',
     setup_required: 'No Meta token is saved.', meta_unreadable: 'The collector cannot open the saved Meta token with its key.' })[s.last_error] || s.last_error;
 }
 
@@ -32,6 +32,7 @@ export function newsFeedPill(n) {
   const on = n.sources.filter(s => s.enabled);
   if (on.some(s => s.status === 'needs_reauth') || newsTokenLine(n.meta)?.expired) return { pill: 'warn', text: 'Needs new token' };
   if (!n.meta.readable || on.some(s => s.status === 'meta_unreadable')) return { pill: 'warn', text: 'Token cannot be opened' };
+  if (on.some(s => s.status === 'needs_access')) return { pill: 'warn', text: 'Page access refused' };
   const working = on.filter(s => s.status === 'working' && Date.now() - new Date(s.last_success_at) < Math.max(s.interval_minutes * 3, 30) * 60000).length;
   return working ? { pill: 'live', text: `${working} sources working` } : { pill: 'saved', text: 'Access unverified' };
 }
@@ -105,7 +106,7 @@ export function newsFeedCard(n, h, onUpdate) {
     sourceId.value = s?.id || ''; sourceId.readOnly = Boolean(s); name.value = s?.name || ''; page.value = s?.page_id || '';
     interval.value = s?.interval_minutes || 15; enabled.checked = s?.enabled ?? true;
   });
-  const status = (s) => s.status === 'needs_reauth' ? 'needs new token' : s.status || 'untested';
+  const status = (s) => s.status === 'needs_reauth' ? 'needs new token' : s.status === 'needs_access' ? 'access refused (other Pages keep collecting)' : s.status || 'untested';
   const sourceList = h('div', {}, n.sources.map(s => h('p', { class: 'cx-fine' }, h('b', { text: s.name + ': ' }),
     `${status(s)}${s.enabled ? '' : ' · paused'}${s.last_error ? ' · ' + newsErrorText(s) : ''}${s.last_success_at ? ' · last success ' + new Date(s.last_success_at).toLocaleString() : ''}`,
     s.page_id && s.enabled ? button('Collect now', () => request('POST', `/sources/${s.id}/sync`, {}, { done: (data) => `${s.name}: ${data.read} read, ${data.changed} new or updated.` })) : null)));

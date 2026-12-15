@@ -188,7 +188,8 @@ test('permission denial records failure; missing token and paused sources cannot
   await saveNewsSource(d, source._id, { name: source.name, page_id: source.page_id, enabled: true });
   await assert.rejects(syncNewsSource(d, source._id, { fetchImpl }), { code: 'permission_required' });
   const view = await newsAdminView(d);
-  assert.equal(view.sources[0].status, 'needs_reauth'); assert.equal(view.logs[0].error, 'permission_required'); assert.equal(view.count, 0);
+  assert.equal(view.sources[0].status, 'needs_access'); assert.equal(view.logs[0].error, 'permission_required'); assert.equal(view.count, 0);
+  assert.equal(view.status, 'needs_access'); assert.deepEqual(newsFeedPill(view), { pill: 'warn', text: 'Page access refused' });
 }));
 test('reader cannot start collection; successful app reads count as usage', () => fixture(async d => {
   const { token } = await makeNewsClient(d, 'calendar', { name: 'Calendar' });
@@ -317,12 +318,17 @@ test('a Page token is derived per Page, used with its own appsecret_proof, cache
   // Not a Page this token manages: the saved token reads, and Meta's answer is remembered.
   assert.equal((await newsPageConfig(system, '67890', fetchImpl)).accessToken, system.accessToken);
   await newsPageConfig(system, '67890', fetchImpl); assert.equal(fetchImpl.calls.length, 3);
-  // A saved Page token is used as it is; a network failure is not remembered.
+  // A saved Page token is used as it is. Meta not reached, busy or rejecting the token: the lookup fails (never a fallback read) and is not remembered.
   const none = meta();
   assert.equal((await newsPageConfig({ ...system, tokenType: 'PAGE' }, '12345', none)).accessToken, system.accessToken); assert.equal(none.calls.length, 0);
   let tries = 0; const down = async () => { tries++; throw new TypeError('fetch failed'); };
-  assert.equal((await newsPageConfig({ ...system, accessToken: 'EAAothertoken0000000000000007' }, '12345', down)).accessToken, 'EAAothertoken0000000000000007');
-  await newsPageConfig({ ...system, accessToken: 'EAAothertoken0000000000000007' }, '12345', down); assert.equal(tries, 2);
+  const other = { ...system, accessToken: 'EAAothertoken0000000000000007' };
+  await assert.rejects(newsPageConfig(other, '12345', down)); await assert.rejects(newsPageConfig(other, '12345', down)); assert.equal(tries, 2);
+  for (const [answer, code] of [[{ error: { code: 4 } }, 'rate_limited'], [{ error: { code: 80001 } }, 'rate_limited'], [{ error: { code: 2 } }, 'provider_error'], [{ error: { code: 190, error_subcode: 463 } }, 'token_expired']]) {
+    const busy = meta([/^\/v27\.0\/12345$/, answer, 400]);
+    await assert.rejects(newsPageConfig(other, '12345', busy), { code }); await assert.rejects(newsPageConfig(other, '12345', busy), { code });
+    assert.equal(busy.calls.length, 2, 'not remembered');
+  }
   clearNewsPageTokens();
 });
 
@@ -342,7 +348,7 @@ test('a rejected token parks every Page source once: needs_reauth, one alert, th
   const fetchImpl = meta([/\/feed$/, rejected(463), 400], [/^\/v27\.0\/\d+$/, rejected(463), 400]);
   const first = await syncNewsDue(d, { fetchImpl, now: NOW });
   assert.deepEqual(first.results, [{ source_id: 'src-1', ok: false, error: 'token_expired', subcode: 463, alert: true }]);
-  assert.equal(fetchImpl.calls.length, 2, 'one Page: the token check, then its feed; the others are not asked');
+  assert.equal(fetchImpl.calls.length, 1, 'one Page: its token lookup is rejected; no feed read, the others are not asked');
   for (const id of ['src-1', 'src-2', 'src-3']) {
     const s = row(d, id);
     assert.equal(s.status, 'needs_reauth'); assert.equal(s.last_error, 'token_expired'); assert.ok(s.next_poll_at > new Date('9999-01-01'));
@@ -358,7 +364,7 @@ test('a rejected token parks every Page source once: needs_reauth, one alert, th
   assert.deepEqual(newsFeedPill(view), { pill: 'warn', text: 'Needs new token' });
   // A day later nothing is due: no Graph call, exit 0. Collect now on a parked source fails again without a new alert.
   const later = await syncNewsDue(d, { fetchImpl, now: new Date(NOW.getTime() + 86400000) });
-  assert.deepEqual(later.results, []); assert.equal(decideNewsRun({ result: later }).exitCode, 0); assert.equal(fetchImpl.calls.length, 2);
+  assert.deepEqual(later.results, []); assert.equal(decideNewsRun({ result: later }).exitCode, 0); assert.equal(fetchImpl.calls.length, 1);
   await assert.rejects(syncNewsSource(d, 'src-2', { fetchImpl, now: NOW }), e => e.code === 'token_expired' && e.alert === false);
   // A new token resumes every source.
   await saveNewsMeta(d, { appId: APP, accessToken: 'EAAnewsystemusertoken00000009' }, { fetchImpl: metaOk, now: NOW });
@@ -371,7 +377,7 @@ test('a Page permission refusal parks only that source; transient errors back of
   const refused = meta([/^\/v27\.0\/11111\/feed$/, { error: { code: 10 } }, 403], [/\/feed$/, { data: [] }], [/^\/v27\.0\/\d+$/, { id: 'x' }]);
   const run = await syncNewsDue(d, { fetchImpl: refused, now: NOW });
   assert.deepEqual(run.results.map(r => [r.source_id, r.ok, r.error, r.alert]), [['src-1', false, 'permission_required', true], ['src-2', true, undefined, undefined]]);
-  assert.equal(row(d, 'src-1').status, 'needs_reauth'); assert.equal(row(d, 'src-2').status, 'working');
+  assert.equal(row(d, 'src-1').status, 'needs_access'); assert.equal(row(d, 'src-2').status, 'working');
   const busy = meta([/\/feed$/, { error: { code: 80001 } }, 400], [/^\/v27\.0\/\d+$/, { id: 'x' }]);
   const waits = [];
   for (let n = 0, now = NOW; n < 9; n++) {
@@ -475,3 +481,32 @@ test('admin card: token line, pill and Meta rejection reasons in words', () => {
   assert.match(words(463), /expired/); assert.match(words(460), /password/); assert.match(words(467), /logged out/); assert.match(words(458), /removed/);
   assert.equal(words(999), 'Meta rejected the token.');
 });
+
+test('a rejected derived Page token is dropped and retried later; the saved token is not blamed and other Pages go on', () => fixture(async d => {
+  await saveNewsMeta(d, { appId: APP, accessToken: config.accessToken }, { fetchImpl: metaOk, now: NOW });
+  await sources(d, '11111', '22222');
+  clearNewsPageTokens();
+  const fetchImpl = meta([/^\/v27\.0\/\d+$/, (url) => ({ id: url.pathname.split('/').pop(), access_token: 'EAApagetoken' + url.pathname.split('/').pop() + '0000000000' })],
+    [/^\/v27\.0\/11111\/feed$/, rejected(463), 400], [/\/feed$/, { data: [] }]);
+  const run = await syncNewsDue(d, { fetchImpl, now: NOW });
+  assert.deepEqual(run.results.map(r => [r.source_id, r.ok, r.error, Boolean(r.alert)]), [['src-1', false, 'token_expired', false], ['src-2', true, undefined, false]]);
+  assert.equal(row(d, 'src-1').status, 'error'); assert.ok(row(d, 'src-1').next_poll_at < new Date('9999-01-01'));
+  assert.equal(row(d, 'src-2').status, 'working'); assert.equal(decideNewsRun({ result: run }).exitCode, 0);
+  clearNewsPageTokens();
+}));
+
+test('a token saved during a run is not blamed: a later Page that fails with the old token waits for the new one, nothing is parked', () => fixture(async d => {
+  await saveNewsMeta(d, { appId: APP, accessToken: config.accessToken }, { fetchImpl: metaOk, now: NOW });
+  await sources(d, '11111', '22222');
+  clearNewsPageTokens();
+  const fetchImpl = meta([/^\/v27\.0\/11111\/feed$/, async () => {
+    await new Promise(r => setTimeout(r, 5));
+    await saveNewsMeta(d, { appId: APP, accessToken: 'EAAnewsystemusertoken00000010' }, { fetchImpl: metaOk, now: NOW });
+    return { data: [] };
+  }], [/\/feed$/, rejected(463), 400], [/^\/v27\.0\/\d+$/, { id: 'x' }]);
+  const run = await syncNewsDue(d, { fetchImpl, now: NOW });
+  assert.deepEqual(run.results.at(-1), { source_id: 'src-2', ok: false, error: 'token_expired', subcode: 463 });
+  for (const id of ['src-1', 'src-2']) assert.deepEqual([row(d, id).status, +row(d, id).next_poll_at], ['untested', 0]);
+  assert.equal(decideNewsRun({ result: run }).exitCode, 0);
+  clearNewsPageTokens();
+}));
