@@ -123,10 +123,31 @@ test('the boxes: https only (http on this machine), just an address, a model nam
   assert.equal(checkTranslateFields({ ...TOWER, model: 'a b' }).field, 'model');
   assert.equal(checkTranslateFields({ ...TOWER, token: '' }).field, 'token');
   assert.equal(checkTranslateFields({ ...TOWER, token: 'two words' }).field, 'token');
-  assert.equal(checkTranslateFields({ ...TOWER, token: '' }, { token: TOKEN }).values.token, TOKEN, 'empty keeps the saved one');
+  assert.equal(checkTranslateFields({ ...TOWER, token: '' }, TOWER).values.token, TOKEN, 'empty keeps the saved one');
   assert.equal(checkTranslateFields({ ...TOWER, style: '' }).values.style, 'hy-mt', 'from the model name');
   assert.equal(checkTranslateFields({ ...TOWER, model: 'qwen2.5-7b-instruct', style: '' }).values.style, 'chat');
   assert.equal(checkTranslateFields({ ...TOWER, style: 'magic' }).field, 'style');
+});
+
+test('the saved token stays with its server: kept for the same origin, a new address needs its token again', () => {
+  // Same origin (a path, a trailing slash, the host's case): the saved token is kept.
+  for (const url of ['https://llm.ggmt.sg/', 'https://llm.ggmt.sg/v1', 'https://LLM.ggmt.sg']) {
+    const c = checkTranslateFields({ ...TOWER, url, token: '' }, TOWER);
+    assert.equal(c.ok, true, url);
+    assert.equal(c.values.token, TOKEN, url);
+  }
+  // Another host, a typo, a subdomain, another port or scheme: refused, and the saved token is not in the answer.
+  for (const url of ['https://collector.example.net', 'https://llm.ggmt.sq', 'https://x.llm.ggmt.sg', 'https://llm.ggmt.sg:8443', 'http://localhost:1234']) {
+    const c = checkTranslateFields({ ...TOWER, url, token: '' }, TOWER);
+    assert.deepEqual(c, { ok: false, field: 'token', error: 'A new address needs its token again.' }, url);
+  }
+  // Nothing saved to compare the address with: refused too.
+  assert.equal(checkTranslateFields({ ...TOWER, token: '' }, { token: TOKEN }).field, 'token');
+  assert.equal(checkTranslateFields({ ...TOWER, token: '' }, { url: 'not an address', token: TOKEN }).field, 'token');
+  // The new address with its own token pasted: accepted, the new token saved.
+  const NEW = 'other_FAKEtoken987';
+  const moved = { ...TOWER, url: 'https://collector.example.net', token: NEW };
+  assert.deepEqual(checkTranslateFields(moved, TOWER), { ok: true, values: moved });
 });
 
 // ---------------------------------------------------------------- where translations go

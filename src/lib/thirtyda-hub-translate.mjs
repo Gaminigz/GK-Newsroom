@@ -5,7 +5,8 @@
  *
  *   The keys (thirtyda_settings 'translate', one sealed box like the other towers; saved through the page's generic
  *   PUT / DELETE /api/connections/translate): url, model, token (secret: its last 4 only), style ('hy-mt' | 'chat').
- *   checkTranslateFields(input, current) → { ok, values } | { ok: false, field, error } (an empty token keeps the saved one)
+ *   checkTranslateFields(input, current) → { ok, values } | { ok: false, field, error } (an empty token keeps the saved one
+ *     while the address keeps its origin)
  *   translateAdminView(d) → the page's `translate` block: where (url's host, model, style, tower / env), On / Off, the
  *     timeout, the app's numbers since the server started (calls, ok, failed, cached, average ms, last ok / error, a
  *     pause after a failure), the last Try, ours (llm.ggmt.sg, on the privacy page) or not. Never the token.
@@ -49,7 +50,11 @@ export function checkTranslateFields(input = {}, current = null) {
   if (!model) return { ok: false, field: "model", error: "Write the model's name as LM Studio shows it, e.g. hy-mt2-1.8b" };
   if (!MODEL_RE.test(model)) return { ok: false, field: "model", error: "A model name is letters, digits and . - _ / : @ only." };
   let token = String(input?.token ?? "").trim();
-  if (!token && current?.token) token = current.token;
+  if (!token && current?.token) {
+    // The saved token only ever goes back to the server it was saved for: a new address needs its own.
+    if (originOf(current.url) !== u.origin) return { ok: false, field: "token", error: "A new address needs its token again." };
+    token = current.token;
+  }
   if (!token) return { ok: false, field: "token", error: "Paste the server's token first (the M1 guard's bearer token)." };
   if (/\s/.test(token) || token.length > 500) return { ok: false, field: "token", error: "A token is one word, no spaces." };
   const style = String(input?.style ?? "").trim() || styleOfModel(model);
@@ -58,6 +63,7 @@ export function checkTranslateFields(input = {}, current = null) {
 }
 
 const hostOf = (url) => { try { return new URL(url).host; } catch { return null; } };
+const originOf = (url) => { try { return new URL(url).origin; } catch { return null; } };
 
 /** A Google API key: "AIza" + 35 letters, digits, - and _. */
 const GEMINI_KEY_RE = /^AIza[0-9A-Za-z_-]{35}$/;
