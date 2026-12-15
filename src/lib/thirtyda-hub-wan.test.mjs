@@ -77,6 +77,8 @@ function fakeDb() {
           return cursor;
         },
         async countDocuments(q) { return all(q).length; },
+        // The Code page's shared verification counts its Telegram checks (thirtyda-hub-verify.mjs): none in these tests.
+        aggregate() { return { async toArray() { return []; } }; },
         async insertOne(doc) {
           const _id = doc._id ?? crypto.randomUUID();
           if (docs.has(_id)) throw new Error('duplicate key');
@@ -209,8 +211,8 @@ function seed(n, fields) {
 // ---------------------------------------------------------------- tokens
 
 test('tokens: 32 random bytes behind wanc_ / wanw_, kept as SHA-256 + last 4 + made-at only; checked by hash', async () => {
-  // (tower 14 · Agent Desk adds its own: src/lib/thirtyda-hub-desk.test.mjs)
-  assert.deepEqual(TOKEN_SETTINGS, { wan_client: 'wanc_', wan_worker: 'wanw_', desk_media: 'deskm_', desk_m1: 'desk1_', desk_m2: 'desk2_', desk_worker: 'deskw_',
+  // (tower 14 · Agent Desk adds its own: src/lib/thirtyda-hub-desk.test.mjs; IEWS's shared Telegram verification: verifyiews_)
+  assert.deepEqual(TOKEN_SETTINGS, { verify_iews: 'verifyiews_', wan_client: 'wanc_', wan_worker: 'wanw_', desk_media: 'deskm_', desk_m1: 'desk1_', desk_m2: 'desk2_', desk_worker: 'deskw_',
     ai_gateway: 'aigw_', ai_yai: 'aiyai_', ai_iews: 'aiiews_', ai_iews_ba: 'aiba_', ai_thirtyda: 'ai30_', ai_newsroom: 'ainews_', ai_media: 'aimedia_', ai_mobile: 'aimob_' });
   const { token, view } = await makeToken(d, 'wan_client');
   assert.match(token, /^wanc_[A-Za-z0-9_-]{43}$/);
@@ -228,6 +230,12 @@ test('tokens: 32 random bytes behind wanc_ / wanw_, kept as SHA-256 + last 4 + m
   for (const junk of ['', 'wanc_', 'wanc_short', `${token} `, null]) assert.equal(await checkToken(d, 'wan_client', junk), null);
   const src = readFileSync(new URL('./thirtyda-settings.mjs', import.meta.url), 'utf8');
   assert.match(src, /crypto\.timingSafeEqual\(want, got\)/, 'the digests are compared in constant time');
+  // IEWS's verification token: the same 32 bytes, kept the same way, good for its own kind only.
+  const iews = (await makeToken(d, 'verify_iews')).token;
+  assert.match(iews, /^verifyiews_[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(await checkToken(d, 'verify_iews', iews), { hash: tokenHash(iews) });
+  assert.equal(await checkToken(d, 'wan_client', iews), null, 'an IEWS token is not a Wan token');
+  assert.equal(JSON.stringify(d.docs(SETTINGS_COLLECTION)).includes(iews.slice(11, -4)), false, 'kept nowhere either');
   await assert.rejects(makeToken(d, 'telegram'), /No such setting/);
 });
 

@@ -840,9 +840,9 @@ test('admin routes: another site, a non-JSON body or no admin session are refuse
   assert.equal(r.headers.Location, '/30da/admin');
 });
 
-test('admin page: in the sidebar of every admin page; the Code page itself is unchanged apart from that link', async () => {
+test('admin page: in the sidebar of every 30+DA Admin page (the API Hub page reaches it through Workspaces); one delete path, no innerHTML', async () => {
   const { readFileSync } = await import('node:fs');
-  for (const page of ['monitor', 'questions', 'connections', 'support', 'review']) {
+  for (const page of ['monitor', 'questions', 'support', 'photos', 'review']) {
     const html = readFileSync(new URL(`../thirtyda-admin/${page}.html`, import.meta.url), 'utf8');
     const nav = html.slice(html.indexOf('<nav class="sidenav"'), html.indexOf('</nav>'));
     assert.match(nav, /href="\/30da\/admin\/review"/, page);

@@ -558,7 +558,12 @@ async function connectionsView(d, req) {
     testCodes: await testCodesAllowed(d, devAuth),
     // On Railway (the live server) test mode must be off: the page shows a red warning while it is on.
     onRailway: Boolean(process.env.RAILWAY_ENVIRONMENT),
-    verification: await verificationAdminView(d),
+    // Shared Telegram verification (src/lib/thirtyda-hub-verify.mjs): a failed read never takes the Code page down (or
+    // loses a token just made by a route that answers with this view); the page then draws without it (`verification` null).
+    verification: await verificationAdminView(d).catch((err) => {
+      console.error("[30da admin] verification:", err instanceof Error ? err.message : err);
+      return null;
+    }),
     newsFeed: await newsAdminView(d).catch(() => null),
     connections: [
       {

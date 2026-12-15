@@ -212,7 +212,7 @@ test('admin Photos: approve / reject only from the admin pages (Origin, Sec-Fetc
   assert.equal(page.headers.Location, '/30da/admin');
 });
 
-test('admin Photos: the page script and styles are served; every admin page links Photos with its badge', async () => {
+test('admin Photos: the page script and styles are served; every 30+DA Admin page links Photos with its badge (the API Hub page: through Workspaces)', async () => {
   const js = await call('GET', '/30da/admin/photos.js');
   assert.equal(js.status, 200);
   assert.match(js.headers['Content-Type'], /javascript/);
@@ -220,12 +220,14 @@ test('admin Photos: the page script and styles are served; every admin page link
   assert.equal(css.status, 200);
   assert.match(css.headers['Content-Type'], /text\/css/);
   const read = (f) => readFileSync(new URL(`../thirtyda-admin/${f}`, import.meta.url), 'utf8');
-  for (const page of ['monitor.html', 'questions.html', 'connections.html', 'support.html', 'photos.html']) {
+  for (const page of ['monitor.html', 'questions.html', 'support.html', 'photos.html', 'review.html']) {
     const html = read(page);
     assert.ok(html.includes('href="/30da/admin/photos"'), `${page}: Photos in the sidebar`);
     assert.ok(html.includes('id="photos-badge"'), `${page}: the waiting count`);
     assert.ok(html.includes('<script src="/30da/admin/support-badge.js" defer></script>'), `${page}: the badge script`);
   }
+  // The API Hub page (2528cce) lists its own sections only; the 30+DA pages are one click away, in Workspaces.
+  assert.ok(read('connections.html').includes('href="/30da/admin/modules"'), 'connections.html: the Workspaces link');
   assert.match(read('support-badge.js'), /\/30da\/admin\/api\/photos\/count/);
   // Names go on the page as text, never as HTML.
   assert.ok(!/innerHTML/.test(read('photos.js')));

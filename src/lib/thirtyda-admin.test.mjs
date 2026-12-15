@@ -49,6 +49,8 @@ function fakeDb() {
           return cursor;
         },
         async countDocuments(q) { return all(q).length; },
+        // The Code page's shared verification counts its Telegram checks (thirtyda-hub-verify.mjs): none in these tests.
+        aggregate() { return { async toArray() { return []; } }; },
         async deleteMany(q) { const xs = all(q); for (const x of xs) docs.delete(x._id); return { deletedCount: xs.length }; },
         async insertOne(doc) { const _id = doc._id ?? crypto.randomUUID(); docs.set(_id, structuredClone({ ...doc, _id })); return { insertedId: _id }; },
         async deleteOne(q) { const x = all(q)[0]; if (x) docs.delete(x._id); return { deletedCount: x ? 1 : 0 }; },
@@ -328,28 +330,66 @@ test('Code page, Wan: "clips kept" counts the done jobs that still have their cl
   assert.deepEqual((await jobs.find({ clip: { $ne: null } }).toArray()).map((j) => j._id).sort(), ['1'.repeat(32), '2'.repeat(32)]);
 });
 
-// ---------------------------------------------------------------- the brand (owner 2026-10-15: "i still can not see the
-// GK SMART Logo and the GK API HUB + 30DA name"): the logo, "GK API Hub · 30+DA" and the Super admin pill in the header
-// of every admin page and on the sign-in panel; the tab icon on every page.
+test('Code page: a verification block that cannot be read (its checks\' counts) leaves the page up without it — and a New token still shows its token once', async () => {
+  const { checkToken } = await import('./thirtyda-settings.mjs');
+  const C = '/30da/admin/api/connections';
+  const cookie = 'c'.repeat(64); // its own session: these writes do not count against the other tests'
+  await d.collection('thirtyda_admin_sessions').insertOne({ _id: cookie, created: new Date(), expires: new Date(Date.now() + 3600e3) });
+  let r = await admin('GET', C, { cookie });
+  assert.equal(r.status, 200, r.body);
+  assert.deepEqual([r.json().verification.app, r.json().verification.token.set, r.json().verification.recent], ['iews', false, {}]);
+  d.collection('thirtyda_tg_checks').aggregate = () => ({ toArray: async () => { throw new Error('connection reset'); } });
+  r = await admin('GET', C, { cookie });
+  assert.equal(r.status, 200, r.body);
+  assert.equal(r.json().verification, null, 'drawn without the verification card');
+  assert.ok(r.json().connections.length >= 6 && r.json().wan, 'the other towers still there');
+  // The routes that make a token answer with the page's data: the token made is still shown (once), and it works.
+  for (const [path, kind, prefix] of [[`${C}/telegram-bot/clients/iews`, 'verify_iews', 'verifyiews_'], [`${C}/wan/tokens/client`, 'wan_client', 'wanc_']]) {
+    r = await admin('POST', path, { headers: JSON_HEADERS, body: {}, cookie });
+    assert.equal(r.status, 200, `${path}: ${r.body}`);
+    const { token, view } = r.json();
+    assert.ok(token.startsWith(prefix), path);
+    assert.equal(view.verification, null);
+    assert.equal(JSON.stringify(view).includes(token), false, `${path}: the page's data has no token`);
+    assert.ok(await checkToken(d, kind, token), `${path}: the token shown is the one kept`);
+  }
+});
 
-const ADMIN_PAGES = { monitor: 'Live overview', photos: 'Photos', questions: 'Questions', review: 'App review', support: 'Support', connections: 'Code', signin: 'Sign in' };
+// ---------------------------------------------------------------- the brand (owner 2026-10-15: "i still can not see the
+// GK SMART Logo and the GK API HUB + 30DA name"): the logo, the name and the Super admin pill in the header of every
+// admin page and on the sign-in panel; the tab icon on every page. Since the two workspaces split (f92c3b8, modules.html)
+// the name is the workspace's: "30+DA Admin" on the 30+DA pages, "GK API Hub" on the API Hub page, "GK Workspaces" on the
+// chooser; the sign-in panel, the one way into both, keeps "GK API Hub · 30+DA".
+
+const NAME_30DA = '<span class="brand-name"><span class="wordmark">30+DA Admin</span></span>';
+/** page → [its title, its name in the brand row, the header the row sits in]. */
+const ADMIN_PAGES = {
+  monitor: ['Live overview · 30+DA Admin · Super admin', NAME_30DA],
+  photos: ['Photos · 30+DA Admin · Super admin', NAME_30DA],
+  questions: ['Questions · 30+DA Admin · Super admin', NAME_30DA],
+  review: ['App review · 30+DA Admin · Super admin', NAME_30DA],
+  support: ['Support · 30+DA Admin · Super admin', NAME_30DA],
+  connections: ['API Hub · Super admin', '<span class="brand-name"><span class="wordmark hub">GK API Hub</span></span>'],
+  modules: ['Choose a workspace · GK', '<span class="wordmark">GK Workspaces</span>', '<header class="modules-topbar">'],
+  signin: ['Sign in · GK API Hub · 30+DA Super admin', '<span class="brand-name"><span class="wordmark hub">GK API Hub</span><span class="brand-sep" aria-hidden="true">·</span><span class="wordmark">30+DA</span></span>', '<section class="signin-brand">'],
+};
 /** A PNG's width × height, from its IHDR. */
 const pngSize = (buf) => {
   assert.ok(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'a PNG');
   return [buf.readUInt32BE(16), buf.readUInt32BE(20)];
 };
 
-test('brand: every admin page and the sign-in panel show the GK SMART logo, then "GK API Hub · 30+DA", then the pill; the tab icon too', () => {
-  for (const [page, name] of Object.entries(ADMIN_PAGES)) {
+test('brand: every admin page and the sign-in panel show the GK SMART logo, then the workspace\'s name (sign-in: "GK API Hub · 30+DA"), then the pill; the tab icon too', () => {
+  for (const [page, [title, name, header = '<header class="topbar">']] of Object.entries(ADMIN_PAGES)) {
     const html = readFileSync(new URL(`../thirtyda-admin/${page}.html`, import.meta.url), 'utf8');
     const row = html.slice(html.indexOf('<div class="brand-row">'), html.indexOf('</div>', html.indexOf('<div class="brand-row">')));
     const logo = row.indexOf('<img class="brand-logo" src="/30da/admin/gk-smart-logo.png" width="36" height="36" alt="GK SMART">');
-    const words = row.indexOf('<span class="brand-name"><span class="wordmark hub">GK API Hub</span><span class="brand-sep" aria-hidden="true">·</span><span class="wordmark">30+DA</span></span>');
+    const words = row.indexOf(name);
     const pill = row.indexOf('<span class="pill">Super admin</span>');
     assert.ok(logo > 0 && words > logo && pill > words, `${page}: logo, then the name, then the pill`);
-    if (page === 'signin') assert.ok(html.indexOf('<section class="signin-brand">') < html.indexOf('<div class="brand-row">'), 'on the brand panel');
-    else assert.ok(html.indexOf('<header class="topbar">') < html.indexOf('<div class="brand-row">'), `${page}: in the top bar`);
-    assert.ok(html.includes(`<title>${name} · GK API Hub · 30+DA Super admin</title>`), `${page}: the page's name first`);
+    const at = html.indexOf(header);
+    assert.ok(at >= 0 && at < html.indexOf('<div class="brand-row">'), `${page}: in the top bar (sign-in: on the brand panel)`);
+    assert.ok(html.includes(`<title>${title}</title>`), `${page}: the page's name first`);
     assert.match(html, /<link rel="icon" type="image\/png" sizes="32x32" href="\/30da\/admin\/gk-smart-favicon\.png">/, `${page}: the tab icon`);
     assert.equal(/style=|<script>/.test(html), false, `${page}: no inline style or script (the CSP)`);
   }
