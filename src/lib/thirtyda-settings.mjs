@@ -43,7 +43,9 @@ export const FIELD_SETTINGS = {
   telegram_bot: { token: { secret: true }, hookSecret: { secret: true, hidden: true }, username: {}, botId: {}, hookUrl: {} },
   google: { clientId: {}, clientSecret: { secret: true } },
   facebook: { appId: {}, appSecret: { secret: true } },
-  newsfeed_meta: { appId: {}, version: {}, accessToken: { secret: true }, appSecret: { secret: true, optional: true } },
+  // News Feed (src/lib/hub-news-feed.mjs). token*: what Meta's debug_token said when the token was saved — not secret, shown.
+  newsfeed_meta: { appId: {}, version: {}, accessToken: { secret: true }, appSecret: { secret: true, optional: true },
+    tokenType: { optional: true }, tokenExpiresAt: { optional: true }, tokenAppId: { optional: true }, tokenCheckedAt: { optional: true } },
   tiktok: { clientKey: {}, clientSecret: { secret: true } },
   // Sign in with Apple (src/lib/thirtyda-apple.mjs): the .p8 key that signs the client secret for token revoke on delete.
   // The private key is kept as its base64 body (no armour), so its last 4 characters mean something.

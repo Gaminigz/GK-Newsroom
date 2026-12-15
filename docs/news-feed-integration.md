@@ -27,7 +27,11 @@ For Pages not managed by the account, verify the **Page Public Content Access** 
 ## Operator setup
 
 1. Open API Hub → **News Feed** (tower 16).
-2. Save the collecting Meta app ID, supported Graph API version (initially `v27.0`) and authorized access token. Optional app secret enables `appsecret_proof`. These values are encrypted with the Hub's existing `THIRTYDA_SECRET_KEY`; only last-four masks reach the admin view.
+2. Save the collecting Meta app ID, supported Graph API version (initially `v27.0`) and access token. Optional app secret enables `appsecret_proof`. These values are encrypted with the Hub's existing `THIRTYDA_SECRET_KEY`; only last-four masks reach the admin view.
+   * **Recommended token: a Business Manager system user token with expiry "Never".** In Business Settings → Users → System users, create (or pick) a system user, assign it the **News Feed** app and the Pages to read, then generate a token for the News Feed app with `pages_read_engagement` and `pages_show_list`. A **Page token** taken from an extended (long-lived) user token also works and does not expire.
+   * Saving checks the token with Meta (`debug_token`) before anything is stored. The Hub refuses a token Meta says is invalid (`token_invalid`), a token issued for a different app than the App ID (`token_wrong_app`) and a token that expires within 24 hours (`token_short_lived`). **Graph API Explorer's "Copy Token" gives a short-lived user token (about 1–2 hours), so it is refused**; Explorer's "Data access expires: 90 days" is not the token's expiry. With the app secret saved, a user token expiring within 7 days is first exchanged for Meta's long-lived (about 60 days) token. If Meta cannot be reached, nothing is saved (`meta_unreachable`).
+   * The card then shows the token type and expiry, e.g. "System user token · never expires" or "User token · expires 13 Feb 2027 08:00" (red when under 7 days). Before reading each source, the Hub asks Meta for that Page's own token with the saved token and uses it when Meta gives one (kept in memory only), otherwise the saved token.
+   * To remove a saved app secret tick **Remove the saved app secret**; changing the App ID also drops the old app's secret.
 3. Add suggested organisations. These are source **names**, not verified Facebook matches. They remain paused until their correct numeric Page IDs have been checked and saved.
 4. Save each source with its official Page ID, a check interval (minimum 5 minutes) and enabled state. Add additional official event organisers, government agencies and funding programmes through the same form.
 5. Use **Collect now** on one source. An empty successful response proves that request was accepted, but does not prove event coverage. Inspect the actual returned items as well. Permission denial, rejected tokens, rate limits and transport failure appear in source status/activity; they do not masquerade as a working feed.
@@ -42,7 +46,12 @@ Web routes are served by the existing Hub deployment. Add a Railway scheduled wo
 npm run news-feed:collect
 ```
 
-Schedule: `*/5 * * * *` (every five minutes). Supply the **same** `MONGO_URL`, `MONGO_DB` and `THIRTYDA_SECRET_KEY` as the Hub web service, using Railway references/secrets. Do not copy values into Git or chat. MongoDB must support transactions (Atlas replica sets do). Each run processes at most 10 due sources. Each source has a database lease so overlapping runs cannot normally collect it twice. Repeated failed sources are delayed at least 15 minutes; a failed run reports a nonzero exit code.
+Schedule: `*/5 * * * *` (every five minutes). Supply the **same** `MONGO_URL`, `MONGO_DB` and `THIRTYDA_SECRET_KEY` as the Hub web service, using Railway references/secrets. Do not copy values into Git or chat. MongoDB must support transactions (Atlas replica sets do). Each run processes at most 10 due sources. Each source has a database lease so overlapping runs cannot normally collect it twice. Failures are recorded on the source and in activity, and handled without repeated alerts:
+
+* Meta rejecting the token (`token_expired`, with Meta's numeric subcode, e.g. 463 expired, 460 password changed, 467 logged out, 458 app removed) parks **every** enabled Page source as `needs_reauth`, because the token is shared, and stops the run. `permission_required` parks only that source. Parked sources are not retried; saving a new token (or editing the source) resumes them.
+* Missing Meta settings (`setup_required`), or settings the collector cannot open with its `THIRTYDA_SECRET_KEY` (`meta_unreadable`), are recorded on the due sources, which are parked until the settings can be read again.
+* Other errors (`rate_limited`, including Page throttling codes 80001–80014, `provider_error`, `collection_failed`) retry after 15 minutes (or the source interval), doubling per consecutive failure up to 24 hours. A success resets the count.
+* The run exits nonzero only when the worker crashes (database or configuration) or when a source **first** moves into `needs_reauth`, `setup_required` or `meta_unreadable`, so Railway sends one "crashed" email, not one per run. Each failed source prints one line: source ID, error code and Meta subcode.
 
 Use `railway.news-feed.json` as the dedicated collector service's config file. Keep the existing web service on `railway.web.json` and the existing daily newsroom service on its current config. The live database was checked without displaying credentials and supports transactions; the Hub encryption key is configured.
 
@@ -70,10 +79,10 @@ Our Meta application must disclose the shared public-information use across our 
 * `GET /status` — item count, retention and available topic names.
 * `GET /sources` — configured source names, IDs and collection status.
 * `GET /items?after=0&limit=50` — canonical records changed since an opaque integer checkpoint, ordered by `change` ascending. `limit` is 1–100. Response: `{data, next_after, has_more}`.
-* Optional `topic=expo|startup_funding|hackathon|government_investment|event`, `source=<source-id>`, `relevant=true`. These filters are useful for browsing. **For incremental synchronization consume the unfiltered stream**: an edit can remove the very topic that originally matched a post.
+* Optional `topic=expo|startup_funding|hackathon|government_investment|event`, `source=<source-id>`, `relevant=true`. `order=newest` lists the latest changes first, for browsing only. These filters are useful for browsing. **For incremental synchronization consume the unfiltered stream**: an edit can remove the very topic that originally matched a post.
 * `POST /sync` — only for a separately issued `worker` key; reader keys receive 403. A Railway collector with database access does not need a bearer key.
 
-Up to 120 requests per application/minute are allowed. A successful request increments its usage and last-seen time. `401` means invalid/revoked key, `403` means insufficient role, `422` means invalid query, `429` means throttled, `503` means setup is missing. Collection errors include `permission_required`, `token_expired`, `rate_limited` and `collection_failed`.
+Up to 120 requests per application/minute are allowed. A successful request increments its usage and last-seen time. `401` means invalid/revoked key, `403` means insufficient role, `422` means invalid query, `429` means throttled, `503` means setup is missing. Collection errors include `permission_required`, `token_expired`, `rate_limited` and `collection_failed`; source statuses include `needs_reauth`, `setup_required` and `meta_unreadable`.
 
 Record shape:
 
