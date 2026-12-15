@@ -19,6 +19,14 @@ const num = (v) => Number.isInteger(v) && v >= 0 && v < 1e9 ? v : null;
 const HOUR = 3600000, DAY = 24 * HOUR;
 // A parked source is never due; only a saved token or source edit (next_poll_at reset) resumes it.
 const parked = () => new Date(8.64e15);
+// The driver builds a new Db object on every client.db(name) call (serve-web's getDb does that per request), so
+// per-database state is kept on the MongoClient and the database name. A test double with no client keys on itself.
+export function perDatabase(map, d) {
+  const owner = d?.client && typeof d.client === 'object' ? d.client : d;
+  let byName = map.get(owner);
+  if (!byName) map.set(owner, byName = new Map());
+  return { entries: byName, name: String(d?.databaseName ?? '') };
+}
 const ready = new WeakMap();
 // Railway's bundled Mongo service may run as a standalone server, while Atlas
 // supports replica-set transactions. Keep the transactional path for Atlas,
@@ -57,7 +65,8 @@ function serializedStandaloneWrite(d, item, now) {
   return run;
 }
 export async function initNewsFeed(d) {
-  if (!ready.has(d)) ready.set(d, Promise.all([
+  const { entries, name } = perDatabase(ready, d);
+  if (!entries.has(name)) entries.set(name, Promise.all([
     col(d, 'items').createIndex({ change: 1 }, { unique: true }),
     col(d, 'items').createIndex({ source_id: 1, published_at: -1 }),
     col(d, 'items').createIndex({ topics: 1, change: 1 }),
@@ -65,8 +74,8 @@ export async function initNewsFeed(d) {
     col(d, 'sources').createIndex({ page_id: 1 }, { unique: true, partialFilterExpression: { page_id: { $type: 'string' } } }),
     col(d, 'logs').createIndex({ at: 1 }, { expireAfterSeconds: 30 * 86400 }),
     col(d, 'state').updateOne({ _id: 'sequence' }, { $setOnInsert: { value: 0 } }, { upsert: true }),
-  ]).catch((e) => { ready.delete(d); throw e; }));
-  await ready.get(d);
+  ]).catch((e) => { entries.delete(name); throw e; }));
+  await entries.get(name);
 }
 
 export const NEWS_TOPICS = Object.freeze({
@@ -428,11 +437,11 @@ export async function listNewsItems(d, params) {
 /** The fields reader pages may show. Never the fingerprint, change counter, collection times or any source lease. */
 export const NEWS_PUBLIC_FIELDS = Object.freeze(['id', 'source_id', 'source_name', 'source_url', 'original_url', 'text', 'text_truncated',
   'topics', 'published_at', 'provider_updated_at', 'image_url']);
-/** The newest stored posts by publication time (optionally one NEWS_TOPICS topic), public fields only. Reads; writes nothing but initNewsFeed's indexes. */
+/** The newest stored posts by publication time (optionally one NEWS_TOPICS topic), public fields only. One find and nothing
+ * else: a public page never builds indexes or writes (the collector and the API set up the collections). */
 export async function readNewsFeedItems(d, { topic = null, limit = 60 } = {}) {
   if (topic !== null && !Object.hasOwn(NEWS_TOPICS, topic)) throw bad(422, 'invalid', 'Unknown topic.');
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw bad(422, 'invalid', 'Use a limit from 1 to 100.');
-  await initNewsFeed(d);
   const projection = { _id: 0, ...Object.fromEntries(NEWS_PUBLIC_FIELDS.map(k => [k, 1])) };
   const rows = await col(d, 'items').find(topic ? { topics: topic } : {}, { projection }).sort({ published_at: -1, _id: -1 }).limit(limit).toArray();
   return rows.map(row => Object.fromEntries(NEWS_PUBLIC_FIELDS.filter(k => Object.hasOwn(row, k)).map(k => [k, row[k]])));
@@ -504,11 +513,12 @@ export async function newsRequest(d, req, url, { fetchImpl = fetch } = {}) {
   return response;
 }
 export async function handleNewsFeed(req, res, url) {
-  const publicPage = /^\/30da\/hub\/facebook-pages\/(about|privacy)\/?$/.exec(url.pathname);
+  // The bare service path is its public about page (the GK Newsroom footer links to it); API calls use its sub-paths.
+  const publicPage = /^\/30da\/hub\/facebook-pages(?:\/(about|privacy))?\/?$/.exec(url.pathname);
   if (publicPage && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
       'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'" });
-    res.end(newsFeedPublicPage(publicPage[1])); req.resume(); return;
+    res.end(newsFeedPublicPage(publicPage[1] || 'about')); req.resume(); return;
   }
   const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(body)); };
   try { const { getDb } = await import('./mongo.ts'); send(200, await newsRequest(await getDb(), req, url)); }

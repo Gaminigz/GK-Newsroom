@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { initNewsFeed, seedNewsSources, saveNewsSource, saveNewsMeta, makeNewsClient, newsAuth, newsAdminView,
   newsAdminAction, newsRequest, classifyNews, normalizeFacebookPost, facebookBatch, readFacebookPage, storeNewsPost, syncNewsSource, listNewsItems,
-  inspectMetaToken, newsPageConfig, clearNewsPageTokens, syncNewsDue, decideNewsRun } from './hub-news-feed.mjs';
+  inspectMetaToken, newsPageConfig, clearNewsPageTokens, syncNewsDue, decideNewsRun, handleNewsFeed } from './hub-news-feed.mjs';
 import { clearSettingsCache, readFields, FIELD_SETTINGS } from './thirtyda-settings.mjs';
 import { newsFeedPill, newsTokenLine, newsErrorText } from '../thirtyda-admin/news-feed.js';
 import { syncNewsFeed } from '../../docs/examples/news-feed-consumer.mjs';
@@ -510,3 +510,39 @@ test('a token saved during a run is not blamed: a later Page that fails with the
   assert.equal(decideNewsRun({ result: run }).exitCode, 0);
   clearNewsPageTokens();
 }));
+
+test('initNewsFeed: set up once per client and database name, though the driver builds a new Db object per client.db() call; a failure is retried', async () => {
+  const ops = [], client = {};
+  let fail = false;
+  const db = (databaseName) => ({ client, databaseName, collection: (name) => ({
+    createIndex: async () => { ops.push(`${databaseName}.${name}.createIndex`); if (fail) throw new Error('down'); },
+    updateOne: async () => { ops.push(`${databaseName}.${name}.updateOne`); return {}; },
+  }) });
+  await initNewsFeed(db('yaikh'));
+  const once = ops.length;
+  assert.equal(once, 7);
+  await initNewsFeed(db('yaikh')); await initNewsFeed(db('yaikh'));
+  assert.equal(ops.length, once, 'a new Db object for the same database does not rebuild indexes');
+  fail = true;
+  await assert.rejects(initNewsFeed(db('other')));
+  fail = false;
+  const before = ops.length;
+  await initNewsFeed(db('other'));
+  assert.equal(ops.length - before, 7, 'another database is set up, and retried after a failure');
+});
+
+test('handleNewsFeed: the bare Facebook Pages service path is its public about page (GET, no key, no database)', async () => {
+  const oldUrl = process.env.MONGO_URL;
+  delete process.env.MONGO_URL; // a wrong turn into the API path fails here instead of reaching a database
+  try {
+    for (const [path, heading] of [['/30da/hub/facebook-pages', 'Facebook Pages Read API'], ['/30da/hub/facebook-pages/', 'Facebook Pages Read API'],
+      ['/30da/hub/facebook-pages/about', 'Facebook Pages Read API'], ['/30da/hub/facebook-pages/privacy', 'News Feed: data and privacy']]) {
+      const res = { status: null, headers: null, body: '', writeHead(status, headers = {}) { this.status = status; this.headers = headers; }, end(body = '') { this.body = String(body); } };
+      await handleNewsFeed({ method: 'GET', headers: {}, resume() {} }, res, new URL('https://ecom.ggmt.sg' + path));
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers['Content-Type'], 'text/html; charset=utf-8', path);
+      assert.ok(res.body.includes(`<h1>${heading}</h1>`), path);
+      assert.ok(!res.body.includes('unauthorized'), path);
+    }
+  } finally { if (oldUrl !== undefined) process.env.MONGO_URL = oldUrl; }
+});

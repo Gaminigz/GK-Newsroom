@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { MongoClient } from 'mongodb';
 import { NEWS_TOPICS, readNewsFeedItems, NEWS_PUBLIC_FIELDS } from './hub-news-feed.mjs';
 import { renderOpportunitiesPage, renderOpportunitiesUnavailable, loadOpportunities, handleOpportunities, safeUrl, parseTopic,
   formatDate, truncateText, esc, TOPIC_LABELS, PRIVACY_URL, SERVICE_URL, OPPORTUNITIES_LIMIT, OPPORTUNITIES_TEXT_LIMIT,
@@ -245,4 +246,69 @@ test('serve-web: /opportunities is routed and listed in PREFIX_ROUTES (ggmt.sg/n
   assert.match(src, /path === "\/opportunities" \|\| path === "\/opportunities\/"\) \{\s*await handleOpportunities\(req, res, url, \{ getDb \}\)/);
   assert.match(src, /<a class="tile t-opp" href="\/opportunities">/);
   assert.match(src, /import \{ handleOpportunities \} from "\.\.\/lib\/newsroom-opportunities\.mjs";/);
+});
+
+// Like serve-web's getDb (mongo.ts): one shared client, but a NEW Db object on every call, as client.db(name) builds.
+// Every collection call is recorded, so any index build or write by a page view shows up.
+function driverLike(rows, { client = {}, databaseName = 'yaikh', delays = [] } = {}) {
+  const ops = [], base = database(rows);
+  const getDb = async () => {
+    const wait = delays.shift();
+    if (wait !== undefined) await new Promise(r => setTimeout(r, wait));
+    return { client, databaseName, collection(name) {
+      const c = base.collection(name);
+      return new Proxy(c, { get(target, prop) { ops.push(`${name}.${String(prop)}`); return target[prop] ?? (async () => ({})); } });
+    } };
+  };
+  return { ops, getDb };
+}
+
+test('loadOpportunities: the cache is kept per client and database name, though the driver builds a new Db on every client.db() call', async () => {
+  const calls = [], read = async (db, options) => { calls.push([db.databaseName, options.topic]); return [{ id: String(calls.length) }]; };
+  const t0 = Date.parse('2026-12-15T01:00:00Z');
+  // The real driver, never connected (no host is contacted): client.db() returns a different object each time.
+  const client = new MongoClient('mongodb://127.0.0.1:9/');
+  assert.notEqual(client.db('yaikh'), client.db('yaikh'));
+  const first = await loadOpportunities(client.db('yaikh'), { now: t0, read });
+  assert.equal(await loadOpportunities(client.db('yaikh'), { now: t0 + 1, read }), first);
+  assert.deepEqual(calls, [['yaikh', null]], 'two Db objects for the same database: exactly 1 read');
+  await Promise.all([1, 2, 3, 4, 5].map(ms => loadOpportunities(client.db('yaikh'), { topic: 'expo', now: t0 + ms, read })));
+  assert.equal(calls.length, 2, '5 visitors 1 ms apart: 1 read');
+  // Plain Db-like objects that share a client and a database name share the cache too.
+  const shared = {};
+  await loadOpportunities({ client: shared, databaseName: 'yaikh' }, { now: t0, read });
+  await loadOpportunities({ client: shared, databaseName: 'yaikh' }, { now: t0 + 10, read });
+  assert.equal(calls.length, 3);
+  // Another database or another client is read on its own.
+  await loadOpportunities(client.db('other'), { now: t0 + 2, read });
+  await loadOpportunities(new MongoClient('mongodb://127.0.0.1:9/').db('yaikh'), { now: t0 + 2, read });
+  assert.deepEqual(calls.slice(3), [['other', null], ['yaikh', null]]);
+});
+
+test('handleOpportunities: with a new Db per request, 10 views send 1 find and no index builds or writes; 5 concurrent views share 1 find', async () => {
+  const rows = [{ _id: 'facebook:1', ...item({ id: 'facebook:1' }) }];
+  const t0 = NOW.getTime();
+  const one = driverLike(rows);
+  for (let i = 0; i < 10; i++) {
+    const res = response();
+    await handleOpportunities(req(), res, new URL('http://x/opportunities'), { getDb: one.getDb, now: () => new Date(t0 + i * 1000) });
+    assert.equal(res.status, 200); assert.equal((res.body.match(/<li class="post">/g) || []).length, 1);
+  }
+  assert.deepEqual(one.ops, ['gk_feed_items.find']);
+  // The visitor that asked first gets its Db last (an older clock reading than the cached read): still 1 find.
+  let tick = 0;
+  const many = driverLike(rows, { client: {}, delays: [10, 8, 6, 4, 2] });
+  const pages = await Promise.all([0, 1, 2, 3, 4].map(async () => {
+    const res = response();
+    await handleOpportunities(req(), res, new URL('http://x/opportunities?topic=event'), { getDb: many.getDb, now: () => new Date(t0 + tick++) });
+    return res;
+  }));
+  assert.deepEqual(pages.map(r => r.status), [200, 200, 200, 200, 200]);
+  assert.deepEqual(many.ops, ['gk_feed_items.find']);
+});
+
+test('readNewsFeedItems: one find, no index builds or writes', async () => {
+  const { ops, getDb } = driverLike([{ _id: 'facebook:1', ...item({ id: 'facebook:1' }) }], { client: {} });
+  assert.equal((await readNewsFeedItems(await getDb())).length, 1);
+  assert.deepEqual(ops, ['gk_feed_items.find']);
 });

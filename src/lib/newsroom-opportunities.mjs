@@ -10,7 +10,7 @@
  * are http(s) URLs on Facebook's own hosts.
  */
 import crypto from 'node:crypto';
-import { NEWS_TOPICS, readNewsFeedItems } from './hub-news-feed.mjs';
+import { NEWS_TOPICS, readNewsFeedItems, perDatabase } from './hub-news-feed.mjs';
 
 export const OPPORTUNITIES_PATH = '/opportunities';
 export const OPPORTUNITIES_LIMIT = 60;
@@ -220,16 +220,17 @@ export function renderOpportunitiesUnavailable() {
   </main>`);
 }
 
-// Newest posts per database and topic for OPPORTUNITIES_TTL_MS. The promise is kept, so concurrent visitors share
-// one query; a failed read is forgotten at once and the next visitor tries again.
+// Newest posts per database and topic for OPPORTUNITIES_TTL_MS, kept on the MongoClient and database name (getDb
+// returns a new Db object on every request). The promise is kept, so concurrent visitors share one query; a failed
+// read is forgotten at once and the next visitor tries again.
 const caches = new WeakMap();
 export async function loadOpportunities(d, { topic = null, now = Date.now(), read = readNewsFeedItems, ttlMs = OPPORTUNITIES_TTL_MS } = {}) {
   if (topic !== null && parseTopic(topic) !== topic) throw Object.assign(new Error('Unknown topic.'), { status: 422, code: 'invalid' });
   const t = now instanceof Date ? now.getTime() : Number(now);
-  let cache = caches.get(d);
-  if (!cache) caches.set(d, cache = new Map());
-  const key = topic || '*', hit = cache.get(key);
-  if (hit && t - hit.at >= 0 && t - hit.at < ttlMs) return hit.items;
+  const { entries: cache, name } = perDatabase(caches, d);
+  const key = `${name}|${topic || '*'}`, hit = cache.get(key);
+  // A visitor whose clock reading is a little older than the cached read (it waited longer for getDb) still shares it.
+  if (hit && Math.abs(t - hit.at) < ttlMs) return hit.items;
   const items = Promise.resolve().then(() => read(d, { topic, limit: OPPORTUNITIES_LIMIT }));
   cache.set(key, { at: t, items });
   items.catch(() => { if (cache.get(key)?.items === items) cache.delete(key); });
